@@ -1,0 +1,34 @@
+[project]
+name = "aero-mesh"
+version = "0.1.0"
+description = "H3-based global mesh network for aircraft ACARS messaging"
+requires-python = ">=3.11"
+dependencies = [
+    "h3>=4.0",
+    "networkx>=3.0",
+    "numpy",
+    "scipy",
+]
+
+[project.optional-dependencies]
+viz = [
+    "folium",
+    "matplotlib",
+    "shapely",
+]
+notebook = [
+    "jupyter",
+    "ipywidgets",
+]
+dev = [
+    "pytest",
+    "pytest-cov",
+]
+all = ["aero-mesh[viz,notebook,dev]"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

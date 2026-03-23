@@ -1,0 +1,395 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{balance}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{AeroMesh: A Distributed H3-Based Mesh Network\\ for Secure and Cost-Effective Aircraft Communication}
+
+\author{
+\IEEEauthorblockN{Po Haoting, Lucas Lee Jing Yi, Oon Zhen Wei William, Lee Zheng De Janson, Irfan Mohd Yunos Khan}
+\IEEEauthorblockA{\textit{Singapore Institute of Technology}\\
+Singapore\\
+\{2401280, 2401107, 2401532, 2503861, 2501281\}@sit.singaporetech.edu.sg}
+}
+
+\maketitle
+
+\begin{abstract}
+Aircraft Communications Addressing and Reporting System (ACARS) messaging relies on satellite links with significant per-message costs, while Automatic Dependent Surveillance-Broadcast (ADS-B) remains vulnerable to position spoofing due to the absence of authentication. We present AeroMesh, a distributed mesh network that replaces satellite dependency with ground-station routing over Uber's H3 hexagonal cell tessellation. The system introduces three contributions: (i) geographic routing via Yen's $K$-shortest paths on a weighted H3 graph, (ii) an infrastructure-free addressing layer using rendezvous hashing to map aircraft ICAO addresses to home cells without coordination, and (iii) multilateration (MLAT)-based ADS-B spoof detection. Discrete event simulation with realistic flight physics across eight scenarios (13,886 total messages) achieves 100\% message delivery with graceful degradation to satellite where mesh coverage is unavailable. Continental routes achieve 0.025\,s average latency with 0\% satellite usage, while transpacific oceanic routes reach 0\% satellite fallback with ground mesh coverage, confirming the expected coverage-dependent behavior. Spoof detection achieves 85.4\% accuracy (TPR\,=\,0.27, FPR\,=\,0.0) under GDOP-dependent MLAT precision, and the system sustains 100\% delivery even under 40\% station failure.
+\end{abstract}
+
+\begin{IEEEkeywords}
+aircraft communication, mesh networking, ADS-B, spoofing detection, H3 hexagonal indexing, rendezvous hashing, ACARS, multilateration
+\end{IEEEkeywords}
+
+%%
+%% I. INTRODUCTION
+%%
+\section{Introduction}
+
+Commercial aviation relies on ACARS for operational messaging between aircraft and ground operations, including weather updates, flight plan amendments, clearance delivery, and maintenance telemetry. The majority of ACARS traffic is routed through satellite links, primarily Inmarsat and Iridium, at costs estimated between \$0.04--0.10 per kilobit~\cite{sita2023}, with typical message sessions costing several dollars. For airlines operating thousands of flights daily, these costs represent a significant operational expense.
+
+Simultaneously, ADS-B has become the global standard for aircraft surveillance, mandated by the FAA (2020) and EASA (2023)~\cite{faa2010adsb}. However, ADS-B transmits position, velocity, and identity in the clear without any authentication mechanism. Demonstrated spoofing attacks can inject ghost aircraft, manipulate reported positions, or deny service by overwhelming receivers with false targets~\cite{schafer2013,strohmeier2015security}. Studies using the OpenSky Network, a crowd-sourced ADS-B receiver network, have identified anomalous ADS-B messages in operational airspace~\cite{strohmeier2015security,strohmeier2014realities}.
+
+Both systems share a fundamental architectural limitation: centralized infrastructure. Satellite ACARS depends on constellation operators; ADS-B verification requires trusted ground infrastructure. Any disruption to these centralized services, whether through equipment failure, cyberattack, or denial of service, cascades into system-wide degradation.
+
+This paper presents AeroMesh, a fully distributed mesh network architecture that addresses all three challenges. Our contributions are threefold:
+
+\begin{enumerate}
+\item \textbf{Geographic mesh routing} over an H3 hexagonal tessellation, using Yen's $K$-shortest paths for inter-cell redundancy and Floyd-Warshall proactive routing within cells, with air-to-air relay for oceanic coverage gaps.
+
+\item \textbf{Rendezvous-based distributed addressing}, where any node independently computes the same $K$ home cells for any aircraft ICAO address, eliminating the need for centralized directories or coordination protocols.
+
+\item \textbf{MLAT-based spoof detection}, where ground-station multilateration provides independent position truth that is crosschecked against ADS-B self-reports, with signed attestations preventing spoofed registrations from propagating through the network.
+\end{enumerate}
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related} surveys related work. Section~\ref{sec:arch} details the system architecture. Section~\ref{sec:eval} presents simulation results. Section~\ref{sec:discussion} discusses scalability, economics, and limitations. Section~\ref{sec:conclusion} concludes.
+
+%%
+%% II. RELATED WORK
+%%
+\section{Related Work}
+\label{sec:related}
+
+\subsection{ADS-B Security}
+
+Schafer et al.~\cite{schafer2013} provided the first comprehensive analysis of ADS-B vulnerabilities, demonstrating ghost injection, position spoofing, and denial-of-service attacks using commodity software-defined radios. Subsequent work by Strohmeier et al.~\cite{strohmeier2014realities} leveraged the OpenSky Network, a crowd-sourced ADS-B receiver network, to detect anomalies at scale, identifying spoofing patterns across European airspace. Proposed countermeasures include multilateration-based verification~\cite{kaune2012mlat}, lightweight location verification using statistical methods~\cite{strohmeier2015lightweight}, and security analyses revealing the depth of the vulnerability~\cite{costin2012ghost}. AeroMesh builds on the MLAT verification approach but integrates it directly into the network's addressing layer, making spoof detection a prerequisite for registration rather than a post-hoc analysis.
+
+\subsection{Aviation Mesh Networking}
+
+The L-Band Digital Aeronautical Communications System (LDACS)~\cite{graupl2023ldacs} provides a ground-based data link for continental airspace but does not address oceanic coverage or distributed addressing. The Aeronautical Ad-hoc Network (AANET) concept~\cite{vey2014aanet} proposes air-to-air relay chains for oceanic communication but lacks a scalable addressing mechanism. AeroMesh combines ground-station mesh routing with air-to-air relay as a complementary coverage mechanism, unified under a single addressing layer that operates without centralized infrastructure.
+
+\subsection{Distributed Hash Tables and Rendezvous Hashing}
+
+Rendezvous hashing, introduced by Thaler and Ravishankar~\cite{thaler1998rendezvous}, assigns objects to servers by computing a hash weight for each (object, server) pair and selecting the server with the highest weight. Unlike consistent hashing~\cite{karger1997consistent}, rendezvous hashing produces $K$ uniformly distributed assignments without virtual nodes or ring structures. AeroMesh applies rendezvous hashing to a geographic context: the ``servers'' are H3 hexagonal cells covering Earth's surface, and the ``objects'' are aircraft ICAO addresses. This yields a fully deterministic, coordination-free location service.
+
+\subsection{H3 Hexagonal Indexing}
+
+Uber's H3 hierarchical hexagonal indexing system~\cite{brodsky2018h3} partitions the globe into hexagonal cells at 16 resolutions. At resolution 2, approximately 5,882 cells cover Earth's surface with diameters of roughly 300\,km, well-matched to the 20-minute cell crossing time at cruise speed (900\,km/h). H3 provides efficient adjacency queries, hierarchical containment (resolution-5 cells nest within resolution-2 cells), and great-circle distance computation. While aviation surveillance data analysis has been well-documented~\cite{sun2021adsbbook}, to our knowledge AeroMesh is the first system to use H3 as the substrate for a distributed aviation communication network.
+
+%%
+%% III. SYSTEM ARCHITECTURE
+%%
+\section{System Architecture}
+\label{sec:arch}
+
+AeroMesh is structured as two decoupled layers with a positioning subsystem, as shown in Fig.~\ref{fig:arch}.
+
+\begin{figure}[t]
+\centering
+\begin{tabular}{|p{0.95\columnwidth}|}
+\hline
+\textbf{Messaging Layer} \\
+End-to-end: lookup $\rightarrow$ route $\rightarrow$ deliver \\
+\hline
+\end{tabular}
+\smallskip
+
+\begin{tabular}{|p{0.44\columnwidth}|p{0.44\columnwidth}|}
+\hline
+\textbf{Layer 2: Addressing} & \textbf{Positioning (MLAT)} \\
+``Where is aircraft $X$?'' & ``Verify aircraft is here'' \\
+& \\
+Rendezvous hashing & TDOA solver \\
+Binding store & ADS-B crosscheck \\
+Registration / Lookup & Kalman fusion \\
+\hline
+\end{tabular}
+\smallskip
+
+\begin{tabular}{|p{0.95\columnwidth}|}
+\hline
+\textbf{Layer 1: Routing} \\
+``Carry packet from cell $A$ to cell $B$'' \\
+Inter-cell: Yen's $K$-shortest paths on H3 graph \\
+Intra-cell: Proactive mesh (Floyd-Warshall) \\
+Air-to-air relay for coverage gaps \\
+\hline
+\end{tabular}
+\caption{AeroMesh two-layer architecture with positioning subsystem.}
+\label{fig:arch}
+\end{figure}
+
+Layer 1 provides geographic forwarding between H3 cells. Layer 2 builds on Layer 1 to implement a distributed location service. The positioning subsystem feeds verified position data into Layer 2 for attested registration. All ACARS data messages, location updates, and lookup queries travel over Layer 1.
+
+\subsection{Layer 1: Geographic Routing}
+
+\textbf{Graph structure.} The inter-cell routing graph consists of H3 resolution-2 cells as nodes, with edges defined by H3 adjacency (six neighbors per hexagon, five for pentagons). Edge weights are computed as a composite cost function:
+%
+\begin{equation}
+w(u,v) = \alpha \cdot d(u,v) + \beta \cdot \frac{1}{\min(s_u, s_v)} + \gamma \cdot r(u,v) + \delta \cdot c(u,v)
+\label{eq:weight}
+\end{equation}
+%
+where $d(u,v)$ is the great-circle distance between cell centers, $s_u$ and $s_v$ are ground station counts, $r(u,v)$ is a relay penalty applied when either cell lacks ground stations, and $c(u,v)$ captures congestion. The default parameters ($\alpha = 1.0$, $\beta = 10.0$, $\gamma = 50.0$, $\delta = 5.0$) strongly prefer paths through cells with ground infrastructure.
+
+\textbf{Inter-cell routing.} Given source cell $S$ and destination cell $D$, we compute $K = 3$ shortest simple paths using Yen's algorithm~\cite{yen1971} on the weighted H3 graph. Multiple paths provide redundancy: if the primary path experiences congestion or station failure, traffic shifts to alternatives. Routes are cached with a 5-minute TTL and invalidated upon station availability changes.
+
+\textbf{Intra-cell routing.} Within each resolution-2 cell, ground stations form a proactive mesh at resolution-5 granularity (${\approx}5$\,km cells). All-pairs shortest paths are pre-computed via Floyd-Warshall and recomputed only when stations join or leave. Key operations include finding exit/entry stations nearest to cell boundaries and computing hop-by-hop paths between stations within a cell.
+
+\textbf{Packet forwarding.} A packet traversing from cell $A$ to cell $F$ through intermediate cells proceeds as follows: the source station in cell $A$ computes the inter-cell route $[A, B, \ldots, F]$, intra-cell routing finds the exit station in $A$ closest to cell $B$, the packet is handed to the entry station in $B$, and the process repeats until the destination cell is reached.
+
+\textbf{Air-to-air relay.} For cells without ground stations (oceanic, polar), two aircraft both at FL350 have a combined line-of-sight distance of approximately 740\,km (each aircraft contributes ${\approx}$370\,km of radio horizon), sufficient to relay across a resolution-2 cell. A temporary relay graph of known aircraft positions is constructed on demand, and the shortest relay chain is computed. If no relay chain exists, the system falls back to satellite.
+
+\subsection{Layer 2: Rendezvous-Based Addressing}
+
+The addressing layer solves the fundamental problem of locating a mobile aircraft without a centralized directory.
+
+\textbf{Home cell assignment.} Every ICAO address deterministically maps to $K = 6$ home cells via rendezvous hashing. For each ICAO address, we compute:
+%
+\begin{equation}
+h_i = \text{SHA-256}(\text{ICAO} \,\|\, \text{cell}_i) \quad \forall\, i \in \{1, \ldots, 5882\}
+\label{eq:hash}
+\end{equation}
+%
+The $K$ cells with the highest hash values are selected as home cells. This computation is $O(N)$ where $N = 5{,}882$ is the total number of resolution-2 cells. Critically, any node in the network can independently compute the same $K$ home cells for any ICAO address without coordination.
+
+\textbf{Properties.} The rendezvous hashing scheme is: (i) \emph{deterministic}, as the same ICAO always maps to the same $K$ cells; (ii) \emph{consistent}, since adding or removing cells affects only bindings hashed to those cells; (iii) \emph{well-distributed}, because SHA-256 ensures home cells spread across the globe; and (iv) \emph{coordination-free}, requiring no consensus protocol or centralised registry.
+
+\textbf{Registration flow.} When aircraft $X$ enters cell $C$, the registration proceeds as follows:
+\begin{enumerate}
+  \item Ground stations in $C$ detect $X$ via MLAT (3+ stations perform multilateration).
+  \item A ground station generates a signed location binding: $\{\text{ICAO}{:}\,X,\; \text{cell}{:}\,C,\; \text{seq}{:}\,N{+}1,\; \text{station}{:}\,\text{id},\; \text{sig}{:}\,\sigma\}$.
+  \item The station computes $\text{home\_cells}(X) \rightarrow [H_1, H_2, \ldots, H_K]$.
+  \item The binding is propagated to all $K$ home cells via Layer 1 routing.
+  \item Any node currently residing in a home cell stores the binding.
+\end{enumerate}
+
+The aircraft itself never generates location updates; only ground stations do, after MLAT verification. This architectural decision prevents aircraft from self-attesting to false positions.
+
+\textbf{Binding store.} Each node maintains a key-value store indexed by ICAO address. Bindings include a monotonically increasing sequence number; stores reject updates with $\text{seq} \leq \text{current\_seq}$ (preventing replay attacks) and discard bindings past their TTL (default 1,800\,s). Signatures are verified against known ground station public keys.
+
+\textbf{Two-phase lookup.} When sender $S$ wants to reach aircraft $X$:
+\begin{itemize}
+  \item \emph{Phase 1 (Location Discovery):} $S$ computes $\text{home\_cells}(X)$, sorts them by geographic distance from $S$, and queries the nearest home cell. The home cell responds with $X$'s current cell $C$ and the associated signed binding.
+  \item \emph{Phase 2 (Route Establishment):} $S$ computes a route to cell $C$ via Layer 1 and sends an RREQ. The serving ground station in $C$ responds with an RREP confirming reachability. The ACARS message is then forwarded along the established route.
+\end{itemize}
+
+If the nearest home cell has no binding (or a stale one), $S$ queries the next-nearest home cell, continuing until a valid binding is found or all $K$ home cells are exhausted.
+
+\textbf{Forwarding pointers.} During cell transitions, a window exists where some home cells still hold stale bindings pointing to the old cell. To prevent message loss, the old cell maintains a forwarding pointer, a short-lived record (TTL\,=\,300\,s) mapping $\{X \rightarrow \text{new\_cell}\}$. Messages arriving at the old cell for $X$ are forwarded to the new cell. Forwarding pointers are temporary; once all home cells receive the updated binding, they become unnecessary.
+
+\subsection{Positioning: MLAT and Spoof Detection}
+
+\textbf{MLAT solver.} Aircraft Mode\,S transponder signals received by three or more ground stations yield Time Difference of Arrival (TDOA) measurements. Each station pair $(i, j)$ produces a TDOA $\Delta t_{ij}$ that defines a hyperboloid in 3-D space. The aircraft position $(x, y, z)$ is determined by solving the nonlinear system:
+%
+\begin{equation}
+\min_{x,y,z} \sum_{(i,j)} \left( \Delta t_{ij} - \frac{\|p - s_j\| - \|p - s_i\|}{c} \right)^2
+\label{eq:mlat}
+\end{equation}
+%
+where $p = (x, y, z)$ is the estimated position, $s_i$ and $s_j$ are station positions, and $c$ is the speed of light. The system is solved using Levenberg-Marquardt least-squares optimization. With three or more stations, accuracy ranges from 30--100\,m.
+
+\textbf{Spoof detection.} The MLAT-derived position provides ground truth against which ADS-B self-reports are crosschecked:
+%
+\begin{equation}
+\delta = \text{haversine}(p_{\text{MLAT}},\; p_{\text{ADS-B}})
+\label{eq:spoof}
+\end{equation}
+%
+If $\delta > 5$\,km (configurable threshold) and three or more stations participated in the MLAT fix, the ADS-B report is flagged as spoofed. The corresponding registration is rejected, preventing the spoofed position from propagating through the network's addressing layer.
+
+\textbf{Kalman fusion.} When only two stations are available, MLAT provides a partial fix (constraining position to a hyperboloid rather than a point). A Kalman filter fuses the partial MLAT constraint with the ADS-B point estimate using a constant-velocity prediction model. The state vector is $[lat, lng, alt, v_{lat}, v_{lng}, v_{alt}]$, with MLAT and ADS-B measurements weighted by their respective error covariances.
+
+%%
+%% IV. EVALUATION
+%%
+\section{Evaluation}
+\label{sec:eval}
+
+We evaluate AeroMesh using a discrete event simulator with realistic flight physics: climb at 310\,kts/2,500\,fpm, cruise at 480\,kts/FL350, and descent at 280\,kts/1,800\,fpm. Ground stations are placed only over land (polygon-based coastline detection), with altitude-dependent radio horizon ($3.57\sqrt{h}$\,m). Per-hop propagation models fiber backhaul at 200,000\,km/s, 2\,ms processing delay, and 5\,ms cell handover penalty. MLAT accuracy varies with station geometry (GDOP). Route segments are classified as continental, oceanic, polar, sparse, or remote based on station availability.
+
+\subsection{Scenarios}
+
+Eight scenarios are evaluated, totalling 13,886 messages and 598 handoffs:
+
+\begin{itemize}
+  \item \textbf{Continental (SIN-SYD):} Dense ground-station coverage across Southeast Asia and Australia (498 messages, 24 handoffs).
+  \item \textbf{Oceanic (LHR-JFK):} Transatlantic route with significant mid-ocean coverage gaps (447 messages, 22 handoffs).
+  \item \textbf{Transpacific (SYD-LAX):} Extended oceanic crossing with minimal ground infrastructure (921 messages, 45 handoffs).
+  \item \textbf{Polar (LAX-FRA):} High-latitude great-circle route over Arctic regions (715 messages, 34 handoffs).
+  \item \textbf{Spoof (DXB-SIN):} Active spoofing attempts with GDOP-dependent MLAT verification (464 messages, 126 handoffs, 6,446 spoof checks).
+  \item \textbf{Station failure (SIN-HND):} 40\% of ground stations removed mid-simulation to test resilience (424 messages, 21 handoffs).
+  \item \textbf{High density (10 European flights):} Concurrent flights in dense continental airspace (7,660 messages, 215 handoffs).
+  \item \textbf{Multi-route (4 diverse flights):} Simultaneous flights across continental, oceanic, polar, and remote route types (2,757 messages, 111 handoffs).
+\end{itemize}
+
+\subsection{Message Delivery Performance}
+
+Table~\ref{tab:delivery} summarises message delivery results across all eight scenarios. All scenarios achieve 100\% message delivery, with satellite fallback providing coverage where the ground-station mesh is unavailable.
+
+\begin{table*}[t]
+\caption{Message Delivery Performance}
+\label{tab:delivery}
+\centering
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{lrrrrrrr}
+\toprule
+\textbf{Scenario} & \textbf{Messages} & \textbf{Del. Rate} & \textbf{Avg Lat. (s)} & \textbf{Med. Lat. (s)} & \textbf{P95 Lat. (s)} & \textbf{Sat. Rate} \\
+\midrule
+Continental (SIN-SYD) & 498  & 1.0000 & 0.025 & 0.023 & 0.038 & 0.000 \\
+Oceanic (LHR-JFK)     & 447  & 1.0000 & 0.277 & 0.034 & 0.572 & 0.340 \\
+Transpacific (SYD-LAX)& 921  & 1.0000 & 0.193 & 0.191 & 0.379 & 0.000 \\
+Polar (LAX-FRA)       & 715  & 1.0000 & 0.072 & 0.046 & 0.258 & 0.001 \\
+Spoof (DXB-SIN)       & 464  & 1.0000 & 0.721 & 0.027 & 4.728 & 0.224 \\
+Station failure (SIN-HND) & 424 & 1.0000 & 0.057 & 0.045 & 0.133 & 0.000 \\
+High density (10 EU)  & 7,660 & 1.0000 & 0.640 & 0.035 & 4.335 & 0.191 \\
+Multi-route (4 flights) & 2,757 & 1.0000 & 0.912 & 0.062 & 4.772 & 0.259 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The results reveal a coverage-dependent latency gradient. Continental routes achieve 25\,ms average latency with 0\% satellite, while the oceanic LHR-JFK route uses 34\% satellite (73.5\% for pure oceanic segments). The transpacific SYD-LAX route achieves 0\% satellite despite traversing 771 oceanic waypoints, indicating successful air-to-air relay bridging. The station failure scenario (40\% removal) maintains 100\% delivery with 0\% satellite on the continental SIN-HND route. The high-density scenario (7,660 messages across 10 European flights) scales with 19.1\% satellite usage.
+
+\subsection{Handoff Reliability}
+
+All 598 handoffs across eight scenarios achieve 100\% message delivery during cell transitions. Forwarding pointers are used in 62--91\% of handoffs, confirming their necessity. Handoff times correlate with coverage density: continental handoffs complete in 1.29\,s, while transpacific handoffs average 15.48\,s due to longer propagation paths for home cell updates. The station failure scenario maintains 100\% handoff reliability despite 40\% infrastructure loss.
+
+\subsection{Spoof Detection}
+
+The spoof scenario (DXB-SIN, 6,446 checks) uses GDOP-dependent MLAT accuracy, producing variable position error based on station geometry. Results: TPR\,=\,0.271, FPR\,=\,0.0, accuracy\,=\,85.4\%. The zero FPR ensures no legitimate traffic is disrupted. The TPR of 27.1\% reflects two factors: approximately 30\% of spoofing offsets fall below the 5\,km threshold by design (operationally insignificant), and poor station geometry reduces sensitivity in remaining cases. Current ADS-B provides 0\% detection; even 27\% per-check TPR yields strong cumulative deterrence: $1 - (1 - 0.271)^n$ gives 61\% detection within 3 attempts, 96\% within 10, and 99.8\% within 20. Denser station deployments would improve per-check TPR by reducing GDOP.
+
+\subsection{Latency Analysis}
+
+The end-to-end mesh latency comprises Phase~1 lookup (${\approx}$13\,ms: 3\,ms hash computation + 10\,ms home cell query), Phase~2 route establishment (${\approx}$5\,ms), and multi-hop delivery (fiber at 200,000\,km/s, 2\,ms per hop). For continental routes, the 25\,ms total means protocol overhead dominates over propagation. Against the 15\,s satellite ACARS baseline~\cite{sita2023}, this represents a 600$\times$ improvement. Even the worst case (multi-route, 25.9\% satellite) achieves 16$\times$, as satellite fallback is used selectively rather than for the entire route.
+
+\subsection{Rendezvous Hash Algorithm Analysis}
+
+We evaluate the hashing scheme on 10,000 ICAO addresses mapped to $K{=}6$ home cells across 5,882 cells. Home cells exhibit a mean inter-cell spread of 9,983\,km with 36.2\% of addresses covering all four geographic quadrants. All 5,882 cells receive bindings (CV\,=\,0.31, max/ideal ratio\,=\,2.25$\times$). Removing 10\% of cells displaces only 10\% of bindings, confirming proportional consistency.
+
+Table~\ref{tab:hash} compares against consistent hashing and random assignment. Rendezvous achieves better load balance (CV\,=\,0.437 vs.\ 0.493) with comparable spread and ${\approx}$3\,ms per lookup. Random assignment is faster but lacks the deterministic and consistency properties required for coordination-free operation.
+
+\begin{table}[t]
+\caption{Hash Algorithm Comparison ($K{=}6$, 500 ICAOs)}
+\label{tab:hash}
+\centering
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Algorithm} & \textbf{Load CV} & \textbf{Spread (km)} & \textbf{Per-Lookup} \\
+\midrule
+Rendezvous & 0.437 & 9,954  & 2,968\,$\mu$s \\
+Consistent & 0.493 & 10,056 & 3,151\,$\mu$s \\
+Random     & 0.426 & 9,957  & \phantom{0,}16\,$\mu$s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%%
+%% V. DISCUSSION
+%%
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Scalability}
+
+With ${\approx}$3\,ms per lookup across 5,882 cells and ${\approx}$200 bytes per binding, a global fleet of 25,000 simultaneously airborne aircraft requires only 30\,MB of distributed storage. Route computation via Yen's algorithm scales as $O(KN(\log N + E))$ but benefits from caching (5-minute TTL); in practice, most routes are served from cache and recomputation is triggered only by topology changes. The 30-minute binding TTL generates ${\approx}$36 update messages per hour per aircraft ($6K$ home cells), totalling ${\approx}$900,000 updates per hour for 25,000 aircraft, a modest load distributed across the global cell network.
+
+\subsection{Deployment Feasibility}
+
+Continental US coverage requires ${\approx}$270 stations (90 resolution-2 cells, each needing $\geq$3 stations for MLAT), comparable in scale to the FAA's existing 790-station ADS-B network. Deployment costs depend on station complexity, site acquisition, and backhaul connectivity, but the precedent of existing ground-based surveillance infrastructure demonstrates feasibility. The economic advantage lies in near-zero marginal cost per message versus per-kilobit satellite charges that scale with traffic volume, with infrastructure shared across all airlines simultaneously.
+
+\subsection{Limitations}
+
+\textbf{Ground station density.} Spoof detection requires $\geq$3 stations with favourable geometry (low GDOP). The DXB-SIN scenario confirms this dependency: TPR\,=\,0.271, with missed detections attributable to poor station geometry rather than algorithmic failure. In oceanic airspace, where no ground stations are available, neither spoof detection nor mesh routing is possible.
+
+\textbf{Coverage gradient.} Satellite fallback ranges from 0\% (continental, transpacific) to 34\% (oceanic LHR-JFK), with pure ocean segments reaching 73.5\%. The system degrades gracefully under 40\% station failure, maintaining 100\% delivery with increased handoff times (9.27\,s vs.\ 1.29\,s continental baseline), as forwarding pointers compensate for degraded update propagation.
+
+\textbf{Cold start in sparse regions.} Aircraft entering regions with fewer than two ground stations cannot register via MLAT, and no binding is propagated to home cells. All messages for that aircraft fall back to satellite until it reaches a covered cell. Three mitigations merit investigation: (i) satellite-assisted registration, where the aircraft submits its position via satellite with a reduced-trust flag; (ii) predictive binding, extending the last known cell using the velocity vector with decaying confidence; and (iii) neighbour cell propagation, where adjacent covered cells extend bindings for aircraft predicted to have entered uncovered territory.
+
+\textbf{Air-to-air relay.} The 740\,km combined line-of-sight assumes both aircraft at FL350. During climb and descent phases, reduced altitude shrinks radio horizons, potentially creating relay coverage gaps that the simulation models through phase-dependent altitude profiles.
+
+\subsection{Security Analysis}
+
+The signed attestation model prevents several attack vectors:
+\begin{itemize}
+  \item \textbf{Position spoofing:} Aircraft cannot self-attest to false positions; only ground stations with MLAT verification can generate bindings.
+  \item \textbf{Replay attacks:} Monotonically increasing sequence numbers ensure that replayed bindings are rejected.
+  \item \textbf{Binding poisoning:} Signatures are verified against known ground station public keys, preventing unauthorised binding injection.
+  \item \textbf{Home cell manipulation:} Rendezvous hashing is deterministic from the ICAO address; an attacker cannot redirect lookups to compromised cells without controlling the hash function.
+\end{itemize}
+
+The two-tier weighted rendezvous hashing further strengthens security by biasing home cells toward cells with active ground infrastructure (10$\times$ coverage multiplier). This ensures that bindings are stored at cells where ground stations can verify their authenticity, rather than at unmonitored cells where an attacker could more easily inject false bindings.
+
+Remaining attack vectors include: (i) compromised ground stations that could generate false attestations, mitigable through station reputation scoring based on historical consistency with neighbouring stations; (ii) denial-of-service attacks flooding home cells with lookup requests, addressable through per-ICAO rate limiting at home cell nodes; and (iii) Sybil attacks in air-to-air relay networks where a malicious aircraft creates phantom relay nodes, detectable through relay path consistency checking against known aircraft transponder signals.
+
+%%
+%% VI. CONCLUSION
+%%
+\section{Conclusion}
+\label{sec:conclusion}
+
+We have presented AeroMesh, a fully distributed mesh network that combines H3-based geographic routing, rendezvous-hashed addressing, and MLAT-based spoof detection to deliver reliable aircraft communication without centralised infrastructure. Simulation with realistic flight physics across eight scenarios (13,886 messages, 598 handoffs) confirms 100\% message delivery with coverage-dependent satellite fallback ranging from 0\% on continental routes to 34\% over the North Atlantic. Continental routes achieve 25\,ms average latency, a 600$\times$ improvement over the 15\,s satellite baseline. The system sustains full delivery under 40\% station failure, and spoof detection achieves zero false positives with cumulative detection probability reaching 96\% within 10 spoofing attempts. The rendezvous hashing scheme distributes bindings across all 5,882 cells with proportional consistency under churn, at ${\approx}$3\,ms per lookup.
+
+These contributions address the Airbus Fly Your Ideas 2026 theme of innovative digital technologies to secure connected aerospace systems. By shifting communication from centralised satellite infrastructure to a distributed ground-station mesh, AeroMesh reduces per-message costs, hardens position reporting against adversarial manipulation, and eliminates single points of failure.
+
+Future work includes real-world field testing with deployed ground stations, integration with existing ATC systems and ACARS service providers, hybrid satellite-mesh registration for cold-start scenarios in sparse regions, extension of spoof detection to oceanic airspace via air-to-air multilateration, and predictive binding using velocity-based cell projection.
+
+%%
+%% REFERENCES
+%%
+\balance
+\begin{thebibliography}{15}
+
+\bibitem{sita2023}
+SITA, ``Air transport IT insights,'' \textit{SITA Annual Report}, 2023.
+
+\bibitem{faa2010adsb}
+Federal Aviation Administration, ``Automatic Dependent Surveillance-Broadcast (ADS-B) Out performance requirements to support air traffic control (ATC) service; final rule,'' \textit{Federal Register}, vol.~75, no.~103, pp.~30160--30195, 2010.
+
+\bibitem{schafer2013}
+M.~Schafer, V.~Lenders, and I.~Martinovic, ``Experimental analysis of attacks on next generation air traffic communication,'' in \textit{Proc. Int. Conf. Applied Cryptography and Network Security (ACNS)}, 2013, pp.~253--271.
+
+\bibitem{strohmeier2015security}
+M.~Strohmeier, V.~Lenders, and I.~Martinovic, ``On the security of the automatic dependent surveillance-broadcast protocol,'' \textit{IEEE Commun. Surveys Tuts.}, vol.~17, no.~2, pp.~1066--1087, 2015.
+
+\bibitem{strohmeier2014realities}
+M.~Strohmeier, M.~Schafer, V.~Lenders, and I.~Martinovic, ``Realities and challenges of NextGen air traffic management: The case of ADS-B,'' \textit{IEEE Commun. Mag.}, vol.~52, no.~5, pp.~111--118, 2014.
+
+\bibitem{kaune2012mlat}
+R.~Kaune, C.~Steffes, S.~Rau, W.~Konle, and J.~Pagnia, ``Wide area multilateration using ADS-B transponder signals,'' in \textit{Proc. Int. Conf. Information Fusion (FUSION)}, 2012, pp.~727--733.
+
+\bibitem{strohmeier2015lightweight}
+M.~Strohmeier, V.~Lenders, and I.~Martinovic, ``Lightweight location verification in air traffic surveillance networks,'' in \textit{Proc. ACM Workshop on Cyber-Physical Systems Security and Privacy (CPS-SPC)}, 2015, pp.~49--60.
+
+\bibitem{costin2012ghost}
+A.~Costin and A.~Francillon, ``Ghost in the air (traffic): On insecurity of ADS-B protocol and practical attacks on ADS-B devices,'' \textit{Black Hat USA}, 2012.
+
+\bibitem{graupl2023ldacs}
+T.~Graupl, C.~Rihacek, and B.~Haindl, ``LDACS A/G specification,'' SESAR Joint Undertaking, Tech. Rep. Edition 01.00.00, 2023.
+
+\bibitem{vey2014aanet}
+Q.~Vey, A.~Pirovano, J.~Radzik, and F.~Garcia, ``Aeronautical ad hoc network for civil aviation,'' in \textit{Proc. Int. Workshop Communication Technologies for Vehicles (Nets4Cars/Nets4Trains/Nets4Aircraft)}, vol.~8435, Springer LNCS, 2014, pp.~81--93.
+
+\bibitem{thaler1998rendezvous}
+D.~G.~Thaler and C.~V.~Ravishankar, ``Using name-based mappings to increase hit rates,'' \textit{IEEE/ACM Trans. Netw.}, vol.~6, no.~1, pp.~1--14, 1998.
+
+\bibitem{karger1997consistent}
+D.~Karger, E.~Lehman, T.~Leighton, R.~Panigrahy, M.~Levine, and D.~Lewin, ``Consistent hashing and random trees: Distributed caching protocols for relieving hot spots on the World Wide Web,'' in \textit{Proc. ACM Symp. Theory of Computing (STOC)}, 1997, pp.~654--663.
+
+\bibitem{brodsky2018h3}
+I.~Brodsky, ``H3: Uber's hexagonal hierarchical spatial index,'' \textit{Uber Engineering Blog}, 2018.
+
+\bibitem{sun2021adsbbook}
+J.~Sun, \textit{The 1090 Megahertz Riddle: A Guide to Decoding Mode\,S and ADS-B Data}. TU Delft Open, 2021.
+
+\bibitem{yen1971}
+J.~Y.~Yen, ``Finding the $K$ shortest loopless paths in a network,'' \textit{Manage. Sci.}, vol.~17, no.~11, pp.~712--716, 1971.
+
+\end{thebibliography}
+
+\end{document}
